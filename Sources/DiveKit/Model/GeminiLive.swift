@@ -65,8 +65,12 @@ public final class GeminiLive: LiveTransport, @unchecked Sendable {
                 "silenceDurationMs": UserDefaults.standard.object(forKey: "silenceMs") as? Int ?? 350,
                 "prefixPaddingMs": 120,
                 "endOfSpeechSensitivity": "END_SENSITIVITY_HIGH"]],
-            // Images and audio fill the context fast; slide the window instead of ending the session.
-            "contextWindowCompression": ["slidingWindow": [String: Any]()],
+            // Images and audio fill the context fast, and every step re-reads all of it:
+            // measured 0.8 s at 3k tokens vs 1.8 s at 17k (~1.1k tokens per screenshot).
+            // Trim early to keep steps fast (defaults write io.opendive.agent contextTokens -int N).
+            "contextWindowCompression": [
+                "triggerTokens": UserDefaults.standard.object(forKey: "contextTokens") as? Int ?? 12_000,
+                "slidingWindow": ["targetTokens": (UserDefaults.standard.object(forKey: "contextTokens") as? Int ?? 12_000) / 2]],
             "tools": [["functionDeclarations": [tool]]],
         ]]
         (events, continuation) = AsyncStream.makeStream(of: Event.self)

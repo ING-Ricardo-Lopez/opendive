@@ -116,6 +116,7 @@ say TEXT · done TEXT
 | `defaults write io.opendive.agent model NAME` | `gemini-4-live` | Live 模型 |
 | `… settle -float S` | `1.0` | 操作后等待屏幕稳定的最长时间 |
 | `… silenceMs -int MS` | `350` | 静音多久算你说完一句 |
+| `… contextTokens -int N` | `12000` | 上下文超过 N 个 token 时裁剪，保持每一步的速度 |
 | `… mediaResolution LOW\|MEDIUM\|HIGH` | `HIGH` | 发给模型的截图清晰度 |
 | `… logLevel off\|metrics\|debug` | `metrics` | 任务日志保存哪些内容 |
 | `… voiceReplies -bool YES` | 关 | 同时用语音播报回复（播报时麦克风静音） |

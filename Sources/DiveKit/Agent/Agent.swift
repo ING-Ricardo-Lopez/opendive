@@ -93,6 +93,9 @@ import AppKit
     private var steering: [String] = []
     private var waitingForModel = false
     private let startedAt = ProcessInfo.processInfo.systemUptime
+    /// The user's most recent request, repeated with every screenshot: Gemini's sliding
+    /// context window drops old turns (including spoken requests) to stay fast.
+    private var latestRequest = ""
 
     /// Sends the user's follow-up into the running task ("steering").
     /// Interrupts the current batch; the message rides with the next screenshot.
@@ -103,6 +106,7 @@ import AppKit
         log?.event("steer", ["text": text])
         interruptSession()
         steering.append(text)
+        latestRequest = String((latestRequest + " / then: " + text).suffix(400))
         if session?.batch == nil {
             requestObservation?()
         }
@@ -480,6 +484,7 @@ import AppKit
                 if let text {
                     let updates = steering.map { "\nUpdated user request: " + $0 }.joined()
                     steering.removeAll()
+                    latestRequest = text + updates
                     let context = "Task: \(text)" + updates + "\n" + describe(f)
                     live.sendFrame(f.jpeg, text: context, turnComplete: true)
                     waitingForModel = true
@@ -487,6 +492,7 @@ import AppKit
                     emit(gen, .thinking)
                 } else {
                     // Voice: show the screen, then listen. The user's speech completes the turn.
+                    latestRequest = ""
                     let context = "Voice session. The user talks to you through the microphone. This is the current screen.\n" + describe(f)
                     let updates = steering.map { "\nUpdated user request: " + $0 }.joined()
                     steering.removeAll()
@@ -542,6 +548,7 @@ import AppKit
 
             case .heard(let t):
                 log.event("heard", ["text": t, "wall": Date().timeIntervalSince1970])
+                latestRequest = String(((heardThisTurn ? latestRequest : "") + t).suffix(400))
                 state.awaitingSpeech = false
                 onHeard?(t)
                 // Transcripts provide context only. Desktop actions arrive through tool calls.
@@ -793,6 +800,8 @@ import AppKit
             String(format: "Monotonic time: %.1f", ProcessInfo.processInfo.systemUptime - startedAt),
             "Held: \(executor.input.heldDescription)",
         ]
+        let request = latestRequest.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !request.isEmpty { lines.insert("User's latest request: \(request)", at: 0) }
         if !executor.confirmed.isEmpty {
             lines.append("Commands issued:\n" + executor.confirmed.suffix(8).map { "  " + $0 }.joined(separator: "\n"))
         }
