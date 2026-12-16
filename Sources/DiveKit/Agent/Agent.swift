@@ -409,7 +409,19 @@ import AppKit
             }
         }
         defer { receiver.cancel() }
-        var frame: Frame? { didSet { state.observed() } }
+        // Frames the model has seen, by observationID, so a reply planned against a
+        // screenshot that is visually identical to the newest one still counts.
+        var recentFrames: [Frame] = []
+        var frame: Frame? { didSet {
+            state.observed()
+            if let f = frame { recentFrames.append(f); if recentFrames.count > 8 { recentFrames.removeFirst() } }
+        } }
+        func looksSame(_ a: Frame, _ b: Frame) -> Bool {
+            guard a.displayID == b.displayID, a.bounds == b.bounds, a.frontPID == b.frontPID else { return false }
+            if a.jpeg == b.jpeg { return true }
+            guard let d = FrameDiff.change(a, b, region: CGRect(x: 0, y: 0, width: 1000, height: 1000)) else { return false }
+            return d < 8  // same bar as Executor.checkTarget; clicks are re-checked live anyway
+        }
         var step = 0, nudges = 0, connected = false, invalidFrames = 0
         var speech = ""
         var calledThisTurn = false
@@ -539,9 +551,14 @@ import AppKit
                     heardThisTurn = true
                     // The model may already be planning against the previous picture.
                     // Preserve its identity only for identical images and focus.
-                    if !state.needsObservation, let previous = frame,
-                       previous.displayID == f.displayID, previous.bounds == f.bounds,
-                       previous.frontPID == f.frontPID, previous.jpeg == f.jpeg { continue }
+                    // Sending a new picture here invalidates the reply Gemini is already
+                    // generating (new observationID, and it interrupts the turn). Skip it
+                    // when the screen has not visibly changed.
+                    if let previous = frame, looksSame(previous, f) {
+                        state.confirmObservation()
+                        log.event("frameReused", ["step": step])
+                        continue
+                    }
                     frame = f
                     live.sendFrame(f.jpeg, text: "Current screen.\n" + describe(f), turnComplete: false)
                     lastFrameSent = Date()
@@ -575,7 +592,10 @@ import AppKit
                 guard step <= settings.maxSteps else { return fail(gen, "Stopped after \(settings.maxSteps) steps.") }
                 guard let current = frame else { return }
                 var batch = BatchResult()
-                let validObservation = state.accepts(issued, observationID: observationID, frame: current)
+                let seenSame = observationID != current.observationID
+                    && recentFrames.contains { $0.observationID == observationID && looksSame($0, current) }
+                if seenSame { log.event("staleIDAccepted", ["step": step]) }
+                let validObservation = state.accepts(issued) && (observationID == current.observationID || seenSame)
                 if !state.accepts(issued), state.sameIntent(issued), !state.needsObservation {
                     let note = "Another call already updated the screen. Replan from the latest observation."
                     state.remember(id, note)
@@ -583,7 +603,7 @@ import AppKit
                     waitingForModel = true
                     continue
                 }
-                let wrongID = observationID != current.observationID
+                let wrongID = observationID != current.observationID && !seenSame
                 if wrongID {
                     if state.accepts(issued) { invalidFrames += 1 }
                 } else if validObservation {
