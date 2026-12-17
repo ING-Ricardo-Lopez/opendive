@@ -67,31 +67,55 @@ final class ReviewRegressionTests: XCTestCase {
 
 private final class CorrectionReplay: LiveTransport, @unchecked Sendable {
     let (events, sink) = AsyncStream.makeStream(of: GeminiLive.Event.self)
+    var replayStale = false
+    var initialID = ""
+    var rejected = false
     var onInitial: (() -> Void)?
     func connect() { sink.yield(.ready) }
     func close(_ reason: String?) { sink.finish() }
     func sendAudio(_ pcm: Data) { XCTFail() }
     func sendText(_ text: String) { XCTFail() }
     func sendFrame(_ jpeg: Data, text: String?, turnComplete: Bool) {
-        guard let text, text.contains("Updated user request") else { onInitial?(); return }
+        guard let text, text.contains("Updated user request") else {
+            initialID = text?.components(separatedBy: "observationID: ").last ?? ""
+            onInitial?()
+            return
+        }
         sink.yield(.speech("old fragment"))
         sink.yield(.interrupted)
-        done("first", text)
+        if replayStale {
+            XCTAssertFalse(initialID.isEmpty)
+            sink.yield(.toolCall(id: "stale", commands: "say obsolete", observationID: initialID))
+        } else { done("first", text) }
     }
     private func done(_ id: String, _ text: String) {
         let observation = text.components(separatedBy: "observationID: ").last ?? ""
-        sink.yield(.toolCall(id: id, commands: "done revised", observationID: observation))
+        sink.yield(.toolCall(id: id, commands: "done revised", observationID: String(observation.prefix(8))))
     }
     func respond(id: String, output: String, frame: Data?) {
+        if id == "stale" {
+            rejected = output.contains("outdated observationID")
+            done("first", output)
+        }
         if id == "first" { done("second", output) }
     }
 }
 
 extension ReviewRegressionTests {
     @MainActor func testSteeringInterruptAndCompletionReplay() async throws {
+        try await replayCorrection(stale: false)
+    }
+
+    @MainActor func testLateCallAfterSteeringOnIdenticalScreen() async throws {
+        try await replayCorrection(stale: true)
+    }
+
+    @MainActor private func replayCorrection(stale: Bool) async throws {
         try XCTSkipUnless(AXIsProcessTrusted() && CGPreflightScreenCaptureAccess())
         let agent = Agent()
         let replay = CorrectionReplay()
+        replay.replayStale = stale
+        agent.executor.onSay = { _ in XCTFail("Stale command dispatched") }
         agent.settings.shareStartingAppOnly = false
         agent.settings.shareStartingDisplayOnly = false
         agent.transportFactory = { _, _ in replay }
@@ -110,6 +134,7 @@ extension ReviewRegressionTests {
         agent.start("initial")
         defer { agent.stop(nil) }
         await fulfillment(of: [end], timeout: 3)
+        XCTAssertEqual(replay.rejected, stale)
     }
 
     @MainActor func testCorrectionOnlyConsumesOneExpectedInterrupt() async {
@@ -206,5 +231,16 @@ extension ReviewRegressionTests {
         state.sentCorrection()
         state.receivedReply()
         XCTAssertFalse(state.consumeCorrectionInterrupt())
+    }
+}
+
+extension ReviewRegressionTests {
+    @MainActor func testBoundedContext() async {
+        for value in [nil, -1, 0, 100, Int.max] { XCTAssertEqual(GeminiLive.contextLimit(value), 12000) }
+        XCTAssertEqual(GeminiLive.contextLimit(20000), 20000)
+        let reminder = Agent.reminder("Do not send" + String(repeating: "x", count: 500) + "Use draft")
+        XCTAssertEqual(reminder.count, 400)
+        XCTAssertTrue(reminder.hasPrefix("Do not send"))
+        XCTAssertTrue(reminder.hasSuffix("Use draft"))
     }
 }

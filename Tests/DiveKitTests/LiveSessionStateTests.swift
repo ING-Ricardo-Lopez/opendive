@@ -18,17 +18,6 @@ final class LiveSessionStateTests: XCTestCase {
         XCTAssertTrue(state.accepts(state.ticket))
     }
 
-    @MainActor func testConfirmedObservationKeepsTicketAfterInterrupt() async {
-        let state = LiveSessionState()
-        state.observed()
-        let before = state.ticket
-        state.interrupt()
-        XCTAssertFalse(state.accepts(state.ticket))
-        state.confirmObservation()
-        XCTAssertTrue(state.accepts(state.ticket))
-        XCTAssertFalse(state.accepts(before))
-    }
-
     @MainActor func testInterruptionCancelsInFlightBatch() async {
         let state = LiveSessionState()
         let action = Task { try? await Task.sleep(nanoseconds: 1_000_000_000); return BatchResult() }

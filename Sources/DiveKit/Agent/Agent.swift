@@ -90,12 +90,14 @@ import AppKit
         executor.input.releaseAll()
     }
     private var requestObservation: (() -> Void)?
+    private var latestRequest = ""
+    static func reminder(_ text: String) -> String {
+        guard text.count > 400 else { return text }
+        return text.prefix(180) + " […] " + text.suffix(215)
+    }
     private var steering: [String] = []
     private var waitingForModel = false
     private let startedAt = ProcessInfo.processInfo.systemUptime
-    /// The user's most recent request, repeated with every screenshot: Gemini's sliding
-    /// context window drops old turns (including spoken requests) to stay fast.
-    private var latestRequest = ""
 
     /// Sends the user's follow-up into the running task ("steering").
     /// Interrupts the current batch; the message rides with the next screenshot.
@@ -106,7 +108,7 @@ import AppKit
         log?.event("steer", ["text": text])
         interruptSession()
         steering.append(text)
-        latestRequest = String((latestRequest + " / then: " + text).suffix(400))
+        latestRequest = Self.reminder(latestRequest + "\nCorrection: " + text)
         if session?.batch == nil {
             requestObservation?()
         }
@@ -319,6 +321,7 @@ import AppKit
     // MARK: loop
 
     private func run(_ text: String?, gen: Int) async {
+        latestRequest = Self.reminder(([text ?? ""] + steering).joined(separator: "\n"))
         guard isCurrent(gen), !Task.isCancelled else { return }
         running = true
         let voiceMode = text == nil
@@ -413,19 +416,7 @@ import AppKit
             }
         }
         defer { receiver.cancel() }
-        // Frames the model has seen, by observationID, so a reply planned against a
-        // screenshot that is visually identical to the newest one still counts.
-        var recentFrames: [Frame] = []
-        var frame: Frame? { didSet {
-            state.observed()
-            if let f = frame { recentFrames.append(f); if recentFrames.count > 8 { recentFrames.removeFirst() } }
-        } }
-        func looksSame(_ a: Frame, _ b: Frame) -> Bool {
-            guard a.displayID == b.displayID, a.bounds == b.bounds, a.frontPID == b.frontPID else { return false }
-            if a.jpeg == b.jpeg { return true }
-            guard let d = FrameDiff.change(a, b, region: CGRect(x: 0, y: 0, width: 1000, height: 1000)) else { return false }
-            return d < 8  // same bar as Executor.checkTarget; clicks are re-checked live anyway
-        }
+        var frame: Frame? { didSet { state.observed() } }
         var step = 0, nudges = 0, connected = false, invalidFrames = 0
         var speech = ""
         var calledThisTurn = false
@@ -484,7 +475,6 @@ import AppKit
                 if let text {
                     let updates = steering.map { "\nUpdated user request: " + $0 }.joined()
                     steering.removeAll()
-                    latestRequest = text + updates
                     let context = "Task: \(text)" + updates + "\n" + describe(f)
                     live.sendFrame(f.jpeg, text: context, turnComplete: true)
                     waitingForModel = true
@@ -492,7 +482,6 @@ import AppKit
                     emit(gen, .thinking)
                 } else {
                     // Voice: show the screen, then listen. The user's speech completes the turn.
-                    latestRequest = ""
                     let context = "Voice session. The user talks to you through the microphone. This is the current screen.\n" + describe(f)
                     let updates = steering.map { "\nUpdated user request: " + $0 }.joined()
                     steering.removeAll()
@@ -551,8 +540,8 @@ import AppKit
                 waitingForModel = false
 
             case .heard(let t):
+                latestRequest = Self.reminder((heardThisTurn ? latestRequest : "") + t)
                 log.event("heard", ["text": t, "wall": Date().timeIntervalSince1970])
-                latestRequest = String(((heardThisTurn ? latestRequest : "") + t).suffix(400))
                 state.awaitingSpeech = false
                 onHeard?(t)
                 // Transcripts provide context only. Desktop actions arrive through tool calls.
@@ -562,14 +551,9 @@ import AppKit
                     heardThisTurn = true
                     // The model may already be planning against the previous picture.
                     // Preserve its identity only for identical images and focus.
-                    // Sending a new picture here invalidates the reply Gemini is already
-                    // generating (new observationID, and it interrupts the turn). Skip it
-                    // when the screen has not visibly changed.
-                    if let previous = frame, looksSame(previous, f) {
-                        state.confirmObservation()
-                        log.event("frameReused", ["step": step])
-                        continue
-                    }
+                    if !state.needsObservation, let previous = frame,
+                       previous.displayID == f.displayID, previous.bounds == f.bounds,
+                       previous.frontPID == f.frontPID, previous.jpeg == f.jpeg { continue }
                     frame = f
                     live.sendFrame(f.jpeg, text: "Current screen.\n" + describe(f), turnComplete: false)
                     lastFrameSent = Date()
@@ -605,10 +589,7 @@ import AppKit
                 guard step <= settings.maxSteps else { return fail(gen, "Stopped after \(settings.maxSteps) steps.") }
                 guard let current = frame else { return }
                 var batch = BatchResult()
-                let seenSame = observationID != current.observationID
-                    && recentFrames.contains { $0.observationID == observationID && looksSame($0, current) }
-                if seenSame { log.event("staleIDAccepted", ["step": step]) }
-                let validObservation = state.accepts(issued) && (observationID == current.observationID || seenSame)
+                let validObservation = state.accepts(issued, observationID: observationID, frame: current)
                 if !state.accepts(issued), state.sameIntent(issued), !state.needsObservation {
                     let note = "Another call already updated the screen. Replan from the latest observation."
                     state.remember(id, note)
@@ -616,7 +597,7 @@ import AppKit
                     waitingForModel = true
                     continue
                 }
-                let wrongID = observationID != current.observationID && !seenSame
+                let wrongID = observationID != current.observationID
                 if wrongID {
                     if state.accepts(issued) { invalidFrames += 1 }
                 } else if validObservation {
@@ -713,7 +694,7 @@ import AppKit
                     said = "\nThe user says: " + steering.joined(separator: " / ") + " — follow this from now on."
                     steering.removeAll()
                 }
-                let output = batch.report + effect + said + displayNote + "\nNew " + describe(next)
+                let output = batch.report + effect + said + displayNote + "\nNew " + describe(next, remind: step >= 5)
                     + "\nEarlier commands may already have taken effect. Look at the new screenshot, then call computer with the next commands, or with done TEXT if the task is complete."
                 displayNote = ""
                 state.remember(id, batch.report)
@@ -796,7 +777,7 @@ import AppKit
     }
 
     /// Context header that accompanies every screenshot.
-    func describe(_ f: Frame) -> String {
+    func describe(_ f: Frame, remind: Bool = false) -> String {
         let now = Date()
         let date = now.formatted(.dateTime.year().month().day().weekday(.wide))
         let time = now.formatted(.dateTime.hour().minute().second())
@@ -806,8 +787,7 @@ import AppKit
             String(format: "Monotonic time: %.1f", ProcessInfo.processInfo.systemUptime - startedAt),
             "Held: \(executor.input.heldDescription)",
         ]
-        let request = latestRequest.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !request.isEmpty { lines.insert("User's latest request: \(request)", at: 0) }
+        if remind, !latestRequest.isEmpty { lines.insert("Earlier request for context only. Do not repeat completed actions: " + latestRequest, at: 0) }
         if !executor.confirmed.isEmpty {
             lines.append("Commands issued:\n" + executor.confirmed.suffix(8).map { "  " + $0 }.joined(separator: "\n"))
         }

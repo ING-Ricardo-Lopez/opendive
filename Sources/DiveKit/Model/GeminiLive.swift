@@ -54,6 +54,7 @@ public final class GeminiLive: LiveTransport, @unchecked Sendable {
                            "properties": ["observationID": ["type": "STRING", "description": "Copy the observationID from the latest screenshot message."],
                                           "commands": ["type": "STRING", "description": "Command lines separated by newlines."]]],
         ]
+        let limit = Self.contextLimit(UserDefaults.standard.object(forKey: "contextTokens") as? Int)
         setup = ["setup": [
             "model": model.hasPrefix("models/") ? model : "models/" + model,
             "generationConfig": Self.generationConfig(),
@@ -69,8 +70,8 @@ public final class GeminiLive: LiveTransport, @unchecked Sendable {
             // measured 0.8 s at 3k tokens vs 1.8 s at 17k (~1.1k tokens per screenshot).
             // Trim early to keep steps fast (defaults write io.opendive.agent contextTokens -int N).
             "contextWindowCompression": [
-                "triggerTokens": UserDefaults.standard.object(forKey: "contextTokens") as? Int ?? 12_000,
-                "slidingWindow": ["targetTokens": (UserDefaults.standard.object(forKey: "contextTokens") as? Int ?? 12_000) / 2]],
+                "triggerTokens": limit,
+                "slidingWindow": ["targetTokens": limit / 2]],
             "tools": [["functionDeclarations": [tool]]],
         ]]
         (events, continuation) = AsyncStream.makeStream(of: Event.self)
@@ -78,6 +79,11 @@ public final class GeminiLive: LiveTransport, @unchecked Sendable {
 
     /// A/B knobs (defaults write io.opendive.agent …): mediaResolution LOW|MEDIUM|HIGH,
     /// thinkingBudget (Int; 0 = no thinking).
+    static func contextLimit(_ value: Int?) -> Int {
+        guard let value, (4_000...128_000).contains(value) else { return 12_000 }
+        return value
+    }
+
     static func generationConfig() -> [String: Any] {
         let d = UserDefaults.standard
         var c: [String: Any] = ["responseModalities": ["AUDIO"],
