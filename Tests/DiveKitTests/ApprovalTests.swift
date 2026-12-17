@@ -7,11 +7,15 @@ final class ApprovalTests: XCTestCase {
     private let request = "confirm 1000 100,200 Send draft?"
     private let click = "click 100,200"
     private var frame: Frame {
-        Frame(jpeg: Data(), pixelSize: bounds.size, bounds: bounds, displayID: 42)
+        let context = CGContext(data: nil, width: 80, height: 60, bitsPerComponent: 8, bytesPerRow: 80,
+                                space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)!
+        context.clear(bounds)
+        return Frame(image: context.makeImage()!, bounds: bounds, displayID: 42)
     }
 
     @MainActor private func fixture() -> Executor {
         let executor = Executor()
+        executor.inspectFrame = { observed, _ in observed }
         let screen = bounds
         executor.displays = { [(UInt32(42), screen)] }
         // Deny the dispatch-stage probe even if an earlier check regresses.
@@ -21,6 +25,18 @@ final class ApprovalTests: XCTestCase {
             return count < 3 ? ReviewTarget(pid: 10, window: 1, bounds: screen) : nil
         }
         return executor
+    }
+
+    @MainActor func testMissingObservationCannotBypassTargetCheck() async {
+        let executor = fixture()
+        let target = ReviewTarget(pid: 10, window: 1, bounds: bounds, focus: AXUIElementCreateApplication(10))
+        executor.reviewTarget = { _ in target }
+        executor.onConfirm = { _, _, _ in true }
+        executor.dispatchPress = { _, _, _ in XCTFail("Missing image must block dispatch") }
+        let missing = Frame(jpeg: Data(), pixelSize: bounds.size, bounds: bounds, displayID: 42)
+        let result = await executor.run([request, "press return"], on: missing, step: 1)
+        XCTAssertTrue(result.report.contains("Missing target image"), result.report)
+        XCTAssertFalse(executor.pendingOutcome)
     }
 
     @MainActor func testMissingReviewerDeniesAndSkipsRest() async {

@@ -155,8 +155,20 @@ public struct InputError: LocalizedError, CustomStringConvertible, Sendable {
     }
 
     public func move(to target: CGPoint, speed: Command.Speed? = nil) async throws {
-        let start = pointer
+        try await move(to: target, speed: speed, verify: nil)
+    }
+
+    // Resolve the foreground window before spending time on another screenshot.
+    // The movement loop rechecks it before posting the actual pointer event.
+    func approachClick(at point: CGPoint, verify: @escaping () async throws -> Void) async throws {
+        try await move(to: point, speed: nil, verify: verify)
+    }
+
+    private func move(to target: CGPoint, speed: Command.Speed?, verify: (() async throws -> Void)?) async throws {
         let expected = heldButtons.isEmpty ? try destination(at: target) : nil
+        try await verify?()
+        try Task.checkCancellation()
+        let start = pointer
         let distance = hypot(target.x - start.x, target.y - start.y)
         let reduced = separatePointer && heldButtons.isEmpty && NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         let duration = Self.duration(distance: distance, speed: reduced ? .fast : speed ?? defaultSpeed)

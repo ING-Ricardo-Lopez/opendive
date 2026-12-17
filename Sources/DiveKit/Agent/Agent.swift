@@ -162,22 +162,34 @@ import AppKit
         """
     }
 
-    /// Waits for the screen to stop changing (two samples ~90 ms apart look the same near the
+    /// Waits for the screen to stop changing (two captures 90 ms apart look the same near the
     /// last action), bounded by the configured settle time.
-    private func settled(after touched: Bool, around focus: (x: Double, y: Double)?, capture: () async -> Frame?) async -> Frame? {
-        try? await Task.sleep(nanoseconds: touched ? 120_000_000 : 40_000_000)
-        guard touched else { return await capture() }
-        guard var last = await capture() else { return nil }
+    func settled(after batch: BatchResult, around focus: (x: Double, y: Double)?, capture: () async -> Frame?) async -> Frame? {
+        guard batch.touchedDesktop else {
+            // A failed command can have partial effects. Keep its grace period.
+            if batch.failed { try? await Task.sleep(nanoseconds: 40_000_000) }
+            guard !Task.isCancelled else { return nil }
+            guard let frame = await capture() else { return nil }
+            await frame.prepareJPEG()
+            return Task.isCancelled ? nil : frame
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        let remaining = batch.failed ? 0.12 : 0.12 - (now - (batch.lastActionAt ?? now))
+        if remaining > 0 { try? await Task.sleep(nanoseconds: UInt64(remaining * 1e9)) }
+        guard !Task.isCancelled, var last = await capture() else { return nil }
         let deadline = Date().addingTimeInterval(max(0, settings.settle - 0.12))
         let region = focus.map { FrameDiff.region(around: $0.x, $0.y, radius: 350) } ?? CGRect(x: 0, y: 0, width: 1000, height: 1000)
         while Date() < deadline {
+            // capturedAt precedes the capture request. A slow request cannot count as stable pixels.
             try? await Task.sleep(nanoseconds: 90_000_000)
-            guard let next = await capture() else { return nil }
+            guard !Task.isCancelled, let next = await capture() else { return nil }
             let change = FrameDiff.change(last, next, region: region) ?? .infinity
             last = next
             if change < 0.6 { break }
         }
-        return last
+        // This frame goes to the model next: encode it off the main actor.
+        await last.prepareJPEG()
+        return Task.isCancelled ? nil : last
     }
 
     /// Splits a tool call's commands into lines. The model sometimes writes a literal "\\n"
@@ -281,19 +293,33 @@ import AppKit
                 let screen = executor.sharedDisplay ?? executor.sharedApp.map { ScreenCapture.visibleDisplay(for: $0.processIdentifier, preferred: pointer) } ?? pointer
                 let frame = try await ScreenCapture.capture(display: screen, application: executor.sharedApp?.processIdentifier)
                 guard isCurrent(gen), !Task.isCancelled else { return }
-                log.frame(0, frame.jpeg)
+                if log.level == .debug {
+                    await frame.prepareJPEG()
+                    guard isCurrent(gen), !Task.isCancelled else { return }
+                }
+                log.frame(0, frame)
                 let batch = await executor.run(lines.components(separatedBy: .newlines), on: frame, step: 1)
                 guard isCurrent(gen), !Task.isCancelled else { return }
                 log.event("result", ["output": batch.report])
-                try? await Task.sleep(nanoseconds: 600_000_000)
-                guard isCurrent(gen), !Task.isCancelled else { return }
-                if let after = try? await ScreenCapture.capture(display: frame.displayID, application: executor.sharedApp?.processIdentifier) { log.frame(1, after.jpeg) }
+                // Direct scripts have no model turn. Only a debug trace needs the after image.
+                if log.level == .debug {
+                    try await Task.sleep(nanoseconds: 600_000_000)
+                    guard isCurrent(gen), !Task.isCancelled else { return }
+                    let after = try? await ScreenCapture.capture(display: frame.displayID, application: executor.sharedApp?.processIdentifier)
+                    guard isCurrent(gen), !Task.isCancelled else { return }
+                    if let after {
+                        await after.prepareJPEG()
+                        guard isCurrent(gen), !Task.isCancelled else { return }
+                        log.frame(1, after)
+                    }
+                }
                 if executor.pendingOutcome {
                     emit(gen, .failed("Approved command dispatched. Check its result before starting another task."))
                 } else {
                     emit(gen, batch.failed ? .failed(batch.report) : .finished(batch.report))
                 }
-            } catch { log.event("fail", ["message": error.localizedDescription]); emit(gen, .failed(error.localizedDescription)) }
+            } catch is CancellationError { return }
+            catch { log.event("fail", ["message": error.localizedDescription]); emit(gen, .failed(error.localizedDescription)) }
         }
     }
 
@@ -418,7 +444,7 @@ import AppKit
 
         // The screenshot follows the display under the pointer.
         var displayNote = ""
-        func capture() async -> Frame? {
+        func capture(prepare: Bool = true) async -> Frame? {
             guard isCurrent(gen), !Task.isCancelled else { return nil }
             let pointer = ScreenCapture.displayUnderPointer()
             if let sharedDisplay, pointer != sharedDisplay {
@@ -436,9 +462,10 @@ import AppKit
             do {
                 if pinned?.isTerminated == true { throw ScreenError.capture("Shared app closed.") }
                 let f = try await captureFrame(display, pinned?.processIdentifier)
+                if prepare || log.level == .debug { await f.prepareJPEG() }
                 if let pinned, pinned.isTerminated || !pinned.isActive { throw ScreenError.capture("Shared app lost focus.") }
                 guard isCurrent(gen), !Task.isCancelled else { return nil }
-                log.frame(step, f.jpeg)
+                log.frame(step, f)
                 return f
             }
             catch { fail(gen, error.localizedDescription); return nil }
@@ -591,6 +618,7 @@ import AppKit
                 }
                 let wrongID = observationID != current.observationID
                 if wrongID {
+                    log.event("observationMismatch", ["step": step, "missing": observationID.isEmpty])
                     if state.accepts(issued) { invalidFrames += 1 }
                 } else if validObservation {
                     invalidFrames = 0
@@ -631,7 +659,7 @@ import AppKit
                     // Live misreads small text; make it re-read the result from a fresh frame once.
                     log.event("confirm", ["claim": finished])
                     emit(gen, .thinking)
-                    guard let check = await settled(after: batch.touchedDesktop, around: executor.focus, capture: capture) else { return }
+                    guard let check = await settled(after: batch, around: executor.focus, capture: { await capture(prepare: false) }) else { return }
                     if state.cancelled.contains(id) { continue }
                     if !state.accepts(issued) {
                         let update = steering.joined(separator: " / ")
@@ -669,9 +697,9 @@ import AppKit
                     return
                 }
                 let settleStart = Date()
-                guard let next = await settled(after: batch.touchedDesktop, around: executor.focus, capture: capture) else { return }
+                guard let next = await settled(after: batch, around: executor.focus, capture: { await capture(prepare: false) }) else { return }
                 if state.cancelled.contains(id) { continue }
-                log.event("settled", ["step": step, "ms": Int(Date().timeIntervalSince(settleStart) * 1000)])
+                log.event("settled", ["step": step, "ms": Int(Date().timeIntervalSince(settleStart) * 1000), "bytes": next.jpeg.count])
                 frame = next
                 var effect = ""
                 if batch.touchedDesktop, let f = executor.focus,
@@ -749,6 +777,7 @@ import AppKit
                 if executor.pendingOutcome {
                     return fail(gen, "Disconnected after approval. Check the result before making another request.")
                 }
+                if reason == "Screenshot encoding failed." { return fail(gen, reason) }
                 if reason == "Audio device changed. Restart voice." { return fail(gen, reason) }
                 if lower.contains("microphone upload") { return fail(gen, "Audio upload stalled. Restart voice to reconnect.") }
                 return fail(gen, connected ? "Connection lost" : "Couldn’t connect to OpenDive")

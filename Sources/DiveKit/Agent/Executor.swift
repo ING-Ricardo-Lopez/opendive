@@ -12,6 +12,8 @@ public struct BatchResult: Sendable {
     public var finished: String?
     public var said: [String] = []
     public var touchedDesktop = false
+    // Explicit waits at the end of a batch already give the UI time to update.
+    var lastActionAt: TimeInterval?
     public var displayPreview: CGDirectDisplayID?
     public var failed: Bool { results.contains { !$0.ok } }
     public var report: String { results.map(\.description).joined(separator: "\n") }
@@ -67,7 +69,8 @@ public enum InkEvent: Sendable {
 
     // Compare against the actual frame delivered to the model, including after a review.
     private func checkTarget(_ point: CGPoint, on frame: Frame) async throws {
-        guard !frame.jpeg.isEmpty else { return }
+        // A local script can compare captured pixels directly without encoding JPEG.
+        guard frame.image != nil || !frame.jpeg.isEmpty else { throw InputError("Missing target image.") }
         guard let grid = frame.grid(point) else { throw InputError("Target outside observation.") }
         let fresh = try await inspectFrame(frame, sharedApp?.processIdentifier)
         try Task.checkCancellation()
@@ -333,6 +336,7 @@ public enum InkEvent: Sendable {
                     batch.results.append(.init(line: line, ok: true, note: note))
                     if command.touchesDesktop {
                         batch.touchedDesktop = true
+                        batch.lastActionAt = ProcessInfo.processInfo.systemUptime
                         switch command {
                         case .type, .move, .moveBy, .release: break
                         default: layoutChanged = true
@@ -426,8 +430,9 @@ public enum InkEvent: Sendable {
         case .click(let x, let y, let button, let count):
             if let x, let y {
                 let p = frame.point(x, y)
-                try await checkTarget(p, on: frame)
-                try await input.move(to: p)
+                try await input.approachClick(at: p) {
+                    try await self.checkTarget(p, on: frame)
+                }
                 try await Task.sleep(nanoseconds: 70_000_000)
                 try refuseOwnWindow(at: p)
                 guard hypot(input.pointer.x - p.x, input.pointer.y - p.y) <= 4 else {

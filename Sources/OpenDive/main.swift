@@ -408,6 +408,7 @@ import DiveKit
         case "snapshot" where !agent.settings.shareStartingAppOnly && !agent.settings.shareStartingDisplayOnly: // debug: the screen including OpenDive's own overlays
             Task {
                 let f = try? await ScreenCapture.capture(display: ScreenCapture.displayUnderPointer(), includeOwnWindows: true)
+                await f?.prepareJPEG()
                 try? f?.jpeg.write(to: TaskLog.root.appendingPathComponent("snapshot.jpg"))
             }
         default: break

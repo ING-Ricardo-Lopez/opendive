@@ -15,7 +15,6 @@ import AppKit
               let rect = CGRect(dictionaryRepresentation: raw) else { throw InputError("Test window missing") }
         let driver = InputDriver()
         driver.restrictedPID = pid
-        guard driver.separatePointer, driver.frontPID() == pid else { throw InputError("Test window must be active") }
         let initial = CGEvent(source: nil)!.location
         var samples = 0
         func sample() {
@@ -26,7 +25,25 @@ import AppKit
         driver.onPress = { _ in sample() }
         let a = CGPoint(x: rect.minX + 70, y: rect.maxY - 90)
         let b = CGPoint(x: rect.minX + 260, y: rect.maxY - 150)
-        try await driver.click(a, count: 2)
+        // Wait for both activation and the window server's hit test before dispatch.
+        if driver.frontPID() != pid { NSRunningApplication(processIdentifier: pid)?.activate() }
+        func ready() -> Bool {
+            driver.separatePointer && driver.frontPID() == pid &&
+                ReviewTarget.windowAt(a)?.window == number && ReviewTarget.windowAt(b)?.window == number
+        }
+        for _ in 0..<40 {
+            if ready() { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        guard ready() else { throw InputError("Test window must be active and unobstructed") }
+        var verified = false
+        try await driver.approachClick(at: a) {
+            precondition(samples == 0, "Moved before verification")
+            verified = true
+        }
+        precondition(verified && samples >= 1 && driver.pointer == a)
+        try await Task.sleep(for: .milliseconds(70))
+        try await driver.click(count: 2)
         try await driver.click(b, button: .right)
         try await driver.click(button: .middle)
         try await driver.scroll(at: a, direction: .down, notches: 1)

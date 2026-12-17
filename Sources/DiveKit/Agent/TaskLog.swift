@@ -78,11 +78,25 @@ public final class TaskLog: @unchecked Sendable {
     }
 
     public func frame(_ step: Int, _ jpeg: Data) {
+        recordFrame(step, metrics: ["bytes": jpeg.count], jpeg: jpeg)
+    }
+
+    /// Metrics must not force a JPEG encode for a discarded settle sample.
+    func frame(_ step: Int, _ frame: Frame) {
+        let elapsed = ProcessInfo.processInfo.systemUptime - frame.capturedAt
+        recordFrame(step, metrics: ["captureMs": Int(elapsed * 1000)], jpeg: frame.jpeg)
+    }
+
+    private func recordFrame(_ step: Int, metrics: [String: Any], jpeg: @autoclosure () -> Data) {
         guard level != .off else { return }
         let number = frameLock.withLock { frameCount += 1; return frameCount }
         if number == 1 { event("firstFrame", ["ms": Int(Date().timeIntervalSince(start) * 1000)]) }
-        event("frame", ["step": step, "bytes": jpeg.count])
-        guard level == .debug else { return }
+        var fields = metrics
+        fields["step"] = step
+        guard level == .debug else { return event("frame", fields) }
+        let jpeg = jpeg()
+        fields["bytes"] = jpeg.count
+        event("frame", fields)
         let url = folder.appendingPathComponent("step-\(step)-\(number).jpg")
         queue.async { try? jpeg.write(to: url) }
     }
