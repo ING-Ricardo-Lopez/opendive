@@ -341,7 +341,7 @@ import AppKit
         } else if let key = Credentials.geminiKey() {
             live = GeminiLive(apiKey: key, model: settings.model, system: Self.systemPrompt())
         } else {
-            return fail(gen, "No Gemini API key. Set GEMINI_API_KEY, or put it in a .env next to OpenDive.app.")
+            return fail(gen, "No Gemini API key. Choose OpenDive → Gemini API Key… to save one.")
         }
         await returnFocus()
         guard isCurrent(gen), !Task.isCancelled else { return }
@@ -509,6 +509,10 @@ import AppKit
                                 self.interruptSession()
                                 voice?.flush()
                                 self.emit(gen, .listening)
+                                let ticket = state.ticket
+                                try? await Task.sleep(for: .seconds(5))
+                                guard self.isCurrent(gen), state.awaitingSpeech, state.sameIntent(ticket) else { return }
+                                self.emit(gen, .said("Paused. Please repeat your request or type it."))
                             }
                         }
                         voice.onMicrophone = { [weak live] pcm in live?.sendAudio(pcm); meter.add(pcm) }
@@ -580,7 +584,9 @@ import AppKit
             case .toolCall(let id, let commands, let observationID):
                 guard !state.cancelled.contains(id) else { continue }
                 if state.awaitingSpeech {
-                    live.respond(id: id, output: "Paused for new speech. Do not retry. Wait for the user.", frame: nil)
+                    let pause = "Paused for new speech. Do not retry. Wait for the user."
+                    state.remember(id, pause)
+                    live.respond(id: id, output: pause, frame: nil)
                     continue
                 }
                 state.activeCall = id
@@ -631,7 +637,7 @@ import AppKit
                 }
                 if state.cancelled.contains(id) { continue }
                 if state.awaitingSpeech {
-                    let paused = "User interrupted. Stop the old plan. Wait for their next request."
+                    let paused = batch.report + "\nUser interrupted. Stop the old plan. Wait for their next request."
                     state.remember(id, paused)
                     live.respond(id: id, output: paused, frame: nil)
                     continue

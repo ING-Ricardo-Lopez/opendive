@@ -4,6 +4,8 @@
 
 # OpenDive
 
+[Beta releases](https://github.com/zicojiao/opendive/releases) · [Installation](docs/installation.md) · [Privacy](docs/privacy.md)
+
 **A voice-first AI agent that sees your Mac's screen and drives it for you.**
 
 Talk to it or type a task. It looks at the screen, moves the mouse, clicks and types like a
@@ -58,7 +60,7 @@ ties the Accessibility and Screen Recording grants to the signature; with ad-hoc
 (no identity) you have to grant them again after every rebuild. Override with
 `OPENDIVE_SIGN_IDENTITY` and `OPENDIVE_BUNDLE_ID`.
 
-The key is read from `GEMINI_API_KEY` / `GOOGLE_API_KEY` in the environment, or from a `.env`
+Use **OpenDive → Gemini API Key…** to save a key in Keychain. Environment settings override it. The key is read from `GEMINI_API_KEY` / `GOOGLE_API_KEY` in the environment, or from a `.env`
 next to the project. It is never logged.
 
 ## How it works

@@ -190,6 +190,7 @@ import DiveKit
         app.addItem(withTitle: "Connection Log…", action: #selector(openLogs), keyEquivalent: "")
         let pointer = app.addItem(withTitle: "System Cursor Takeover", action: #selector(togglePointer(_:)), keyEquivalent: "")
         pointer.state = agent.executor.input.separatePointer ? .off : .on
+        app.addItem(withTitle: "Gemini API Key…", action: #selector(editKey), keyEquivalent: "")
         let panel = app.addItem(withTitle: "Pin Session Panel", action: #selector(togglePanel(_:)), keyEquivalent: "")
         panel.state = UserDefaults.standard.bool(forKey: "pinSessionPanel") ? .on : .off
         let appScope = app.addItem(withTitle: "Share Starting App Only", action: #selector(toggleAppScope(_:)), keyEquivalent: "")
@@ -254,6 +255,26 @@ import DiveKit
         menu.addItem(withTitle: "Show OpenDive", action: #selector(openBar), keyEquivalent: "").target = self
         if agent.running { menu.addItem(withTitle: "Stop OpenDive", action: #selector(stopFromDock), keyEquivalent: "").target = self }
         return menu
+    }
+
+    @objc private func editKey() {
+        let alert = NSAlert()
+        alert.messageText = "Gemini API Key"
+        alert.informativeText = "Save a key in your Mac login Keychain for the next session. Environment variables take priority. Remove deletes only the Keychain entry."
+        let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 340, height: 26))
+        field.placeholderString = "Paste your Google AI Studio key"
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Remove")
+        do {
+            switch alert.runModal() {
+            case .alertFirstButtonReturn: try Credentials.saveKey(field.stringValue)
+            case .alertThirdButtonReturn: try Credentials.saveKey(nil)
+            default: break
+            }
+        } catch { NSAlert(error: error).runModal() }
     }
 
     private func configurePointer() {

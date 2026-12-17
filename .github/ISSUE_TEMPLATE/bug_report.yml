@@ -1,0 +1,10 @@
+name: bug report
+description: Describe a bug report without private data.
+body:
+  - type: textarea
+    id: details
+    attributes:
+      label: What happened or what should change?
+      description: Include steps, expected behavior, OpenDive and macOS versions. Omit keys, screenshots and private logs.
+    validations:
+      required: true

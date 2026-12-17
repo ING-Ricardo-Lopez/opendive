@@ -119,7 +119,7 @@ public enum InkEvent: Sendable {
             default: point = .zero
             }
             switch command {
-            case .click(.some, .some, _, _) where beforeMove:
+            case .click(.some, .some, _, _) where beforeMove && input.separatePointer:
                 break // Recheck the window after the follower has moved, before mouse-down.
             case .move, .click, .scroll:
                 guard ReviewTarget.windowAt(point)?.pid == app.processIdentifier else {
