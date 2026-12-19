@@ -23,6 +23,11 @@ public enum Command: Equatable, Sendable {
     /// `scrollDY[,DX]`: grid units at the pointer, positive = down/right.
     case scrollBy(dy: Double, dx: Double)
     case type(String)
+    /// Accessibility-element commands: N is an id from the latest element list.
+    case pressElement(Int)
+    case typeElement(Int, String)
+    case focusElement(Int)
+    case scrollElement(Int, direction: Direction, notches: Int)
     case press(keys: [String], count: Int)
     /// Holds a key/modifier, or a mouse button (`left`/`right`/`middle`).
     case hold(String)
@@ -82,6 +87,10 @@ public enum CommandParser {
     release                  release everything held (takes no arguments)
     scroll X,Y DIR [N]       DIR is up, down, left or right; N notches (default 5)
     scroll DY[,DX]           scroll at the pointer by grid units; positive is down/right
+    press-el N               press element #N from the element list (AXPress; falls back to a click at its center)
+    type-el N TEXT           focus element #N and replace its text with TEXT (one line)
+    focus-el N               focus element #N
+    scroll-el N DIR [N]      scroll at element #N; DIR is up, down, left or right; N notches (default 5)
     type TEXT                type one line only; confirm then press return for a separate submission
     press KEYS [N]           a key or shortcut, N repeats: return tab escape space delete up down left right home end pageup pagedown f1-f12 a-z 0-9, combos like cmd+l
     wait MS                  wait up to 5000 milliseconds
@@ -107,7 +116,7 @@ public enum CommandParser {
         if let r = line.range(of: #"^\d+[.)]\s+"#, options: .regularExpression) { line.removeSubrange(r) }
         if line.hasPrefix("#") || line.hasPrefix("//") { return .success(.ignored(line)) }
         // Compact forms: moveX,Y · scrollDY · sleepMS
-        if let r = line.range(of: #"^(move|scroll|sleep|wait)(?=[-+\d])"#, options: [.regularExpression, .caseInsensitive]) {
+        if let r = line.range(of: #"^(move|scroll|sleep|wait)(?=[-+]?\d)"#, options: [.regularExpression, .caseInsensitive]) {
             line.insert(" ", at: r.upperBound)
         }
 
@@ -194,6 +203,25 @@ public enum CommandParser {
                 }
             }
             return fail("Use scroll X,Y up|down|left|right [N], or scroll DY[,DX].")
+
+        case "press-el", "click-el", "pressel":
+            guard words.count == 1, let n = elementID(words[0]) else { return fail("Use press-el N with an id from the element list.") }
+            return .success(.pressElement(n))
+        case "focus-el", "focusel":
+            guard words.count == 1, let n = elementID(words[0]) else { return fail("Use focus-el N with an id from the element list.") }
+            return .success(.focusElement(n))
+        case "type-el", "typeel":
+            guard let first = words.first, let n = elementID(first) else { return fail("Use type-el N TEXT with an id from the element list.") }
+            var text = rest.dropFirst(first.count).trimmingCharacters(in: .whitespaces)
+            if text.count >= 2, text.hasPrefix("\""), text.hasSuffix("\"") { text = String(text.dropFirst().dropLast()) }
+            guard !text.isEmpty else { return fail("Use type-el N TEXT.") }
+            return .success(.typeElement(n, unescape(text)))
+        case "scroll-el", "scrollel":
+            guard words.count >= 2, words.count <= 3, let n = elementID(words[0]),
+                  let dir = Command.Direction(rawValue: words[1].lowercased()) else { return fail("Use scroll-el N up|down|left|right [NOTCHES].") }
+            let notches = words.count == 3 ? Int(words[2]) : 5
+            guard let notches, (1...30).contains(notches) else { return fail("Scroll notches must be 1-30.") }
+            return .success(.scrollElement(n, direction: dir, notches: notches))
 
         case "type", "text":
             guard !rest.isEmpty else { return fail("Use type TEXT.") }
@@ -290,6 +318,13 @@ public enum CommandParser {
             shape = .label(x: p.0, y: p.1, text: labelText)
         }
         return .success(.ink(Ink(shape: shape, color: color, id: id)))
+    }
+
+    /// `12`, `#12` or `12:` → 12.
+    static func elementID(_ word: String) -> Int? {
+        let t = word.trimmingCharacters(in: CharacterSet(charactersIn: "#:,.")).trimmingCharacters(in: .whitespaces)
+        guard let n = Int(t), (1...9999).contains(n) else { return nil }
+        return n
     }
 
     static func parseSpeed(_ s: String) -> Command.Speed? {

@@ -23,6 +23,8 @@ public struct Frame: Sendable {
     public let displayID: CGDirectDisplayID
     public let capturedAt: TimeInterval
     let frontPID: pid_t?
+    /// Accessibility element list for this observation, when one was taken.
+    public var axSnapshot: AXSnapshot?
 
     public init(jpeg: Data, pixelSize: CGSize, bounds: CGRect, displayID: CGDirectDisplayID,
                 capturedAt: TimeInterval = ProcessInfo.processInfo.systemUptime, frontPID: pid_t? = nil) {

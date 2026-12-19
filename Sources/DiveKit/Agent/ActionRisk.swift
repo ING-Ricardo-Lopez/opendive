@@ -3,7 +3,8 @@ import AppKit
 /// Additional local checks for common irreversible actions. Not a universal classifier.
 enum ActionRisk {
     private static let verbs = ["send", "delete", "erase", "empty trash", "pay", "buy", "purchase",
-                                "allow", "grant access", "authorize", "share", "post", "reply all", "subscribe", "place order", "publish", "submit", "move to trash", "transfer money"]
+                                "allow", "grant access", "authorize", "share", "post", "reply all", "subscribe", "place order", "publish", "submit", "move to trash", "transfer money",
+                                "remove", "confirm purchase", "confirm order", "complete purchase", "checkout", "check out"]
     private static let chinese = ["允许", "授权", "共享", "订阅", "发送", "删除", "永久删除", "清空废纸篓", "付款", "支付", "购买", "提交", "发布", "确认下单", "转账"]
 
     static func riskyLabel(_ label: String) -> Bool {
@@ -13,6 +14,19 @@ enum ActionRisk {
             return text.dropFirst(verb.count).first.map { !$0.isLetter && !$0.isNumber } ?? true
         }
             || chinese.contains { text.hasPrefix($0) }
+    }
+
+    /// Label check for a control chosen by element id. Besides the prefix test used for
+    /// coordinate clicks, every word-boundary suffix is tested ("Confirm and pay" → "pay").
+    /// Unlabeled buttons need review, as they do for coordinate clicks.
+    static func riskyElement(kind: String, labels: [String], buttonLike: Bool) -> Bool {
+        let named = labels.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        if named.isEmpty { return buttonLike }
+        return named.contains { label in
+            if riskyLabel(label) { return true }
+            let words = label.split(separator: " ", omittingEmptySubsequences: true)
+            return words.indices.dropFirst().contains { riskyLabel(words[$0...].joined(separator: " ")) }
+        }
     }
 
     static func riskyShortcut(_ keys: [String]) -> Bool {

@@ -52,7 +52,7 @@ public final class GeminiLive: LiveTransport, @unchecked Sendable {
             "description": "Run OpenDive commands on the user's Mac, one command per line. Returns the result of every line; a fresh screenshot arrives right before the result.",
             "parameters": ["type": "OBJECT", "required": ["commands", "observationID"],
                            "properties": ["observationID": ["type": "STRING", "description": "Copy the observationID from the latest screenshot message."],
-                                          "commands": ["type": "STRING", "description": "Command lines separated by newlines."]]],
+                                          "commands": ["type": "STRING", "description": "Command lines separated by newlines. Use press-el/type-el/focus-el/scroll-el with an element id from the latest element list, or coordinates."]]],
         ]
         setup = ["setup": [
             "model": model.hasPrefix("models/") ? model : "models/" + model,

@@ -82,6 +82,14 @@ public enum InkEvent: Sendable {
         log?.event("targetCheck", ["ageMs": Int((fresh.capturedAt - frame.capturedAt) * 1000), "value": delta])
     }
 
+    /// Element ids of the latest observation (installed by the Agent together with each frame).
+    public let elements = AXRegistry()
+    var axPress: (AXUIElement) -> Bool = AXActions.press
+    var axFocus: (AXUIElement) -> Bool = AXActions.focus
+    var axSetValue: (AXUIElement, String) -> Bool = AXActions.setValue
+    var axFrame: (AXUIElement) -> CGRect? = AXActions.frame
+    var axPrefersKeystrokes: (pid_t) -> Bool = AXActions.prefersKeystrokes
+
     var reviewTarget: (CGPoint) -> ReviewTarget? = { ReviewTarget.current(at: $0) }
     var riskyButton = ActionRisk.requiresApproval
     var displays = ScreenCapture.displays
@@ -145,7 +153,7 @@ public enum InkEvent: Sendable {
         }
         if preview == frame.displayID {
             switch command {
-            case .press, .type, .hold, .url, .click(nil, _, _, _), .moveBy, .scrollBy:
+            case .press, .type, .typeElement, .pressElement, .focusElement, .scrollElement, .hold, .url, .click(nil, _, _, _), .moveBy, .scrollBy:
                 throw InputError("Preview only. Click a target on the shown display first.")
             default: break
             }
@@ -177,9 +185,9 @@ public enum InkEvent: Sendable {
     private func quietUntil(_ command: Command) -> Double {
         let clicks: Bool, keys: Bool
         switch command {
-        case .click, .drag: clicks = true; keys = false
+        case .click, .drag, .pressElement, .focusElement, .scrollElement: clicks = true; keys = false
         case .hold(let what): clicks = Command.Button(rawValue: what) != nil; keys = !clicks
-        case .type, .press, .url: clicks = false; keys = true
+        case .type, .typeElement, .press, .url: clicks = false; keys = true
         default: clicks = false; keys = false
         }
         var until = lastButton + quiet.button
@@ -338,7 +346,7 @@ public enum InkEvent: Sendable {
                         batch.touchedDesktop = true
                         batch.lastActionAt = ProcessInfo.processInfo.systemUptime
                         switch command {
-                        case .type, .move, .moveBy, .release: break
+                        case .type, .typeElement, .move, .moveBy, .release: break
                         default: layoutChanged = true
                         }
                     }
@@ -385,6 +393,34 @@ public enum InkEvent: Sendable {
             .union(CharacterSet(charactersIn: "“”"))).joined(separator: " ")
         let value = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
         return value.isEmpty ? "" : "Control: “" + value.prefix(60) + "”"
+    }
+
+    static func gridText(_ e: AXElement, _ frame: Frame) -> String {
+        frame.grid(e.center).map { "\($0.x),\($0.y)" } ?? "X,Y"
+    }
+
+    /// Looks the id up for this frame's observation; rejects stale ids and foreign pids.
+    func resolveElement(_ id: Int, frame: Frame) throws -> AXElement {
+        let found = elements.lookup(id, revision: frame.observationID)
+        guard case .found(let e, let pid) = found else { throw InputError(AXRegistry.message(found, id: id)) }
+        guard let front = frame.frontPID, front == pid, pid != ProcessInfo.processInfo.processIdentifier else {
+            throw InputError("Element #\(id) does not belong to the foreground app. Observe again.")
+        }
+        return e
+    }
+
+    /// The element must still be where the snapshot saw it.
+    private func verifyElementPosition(_ e: AXElement) throws {
+        guard let el = e.element else { return }
+        guard let now = axFrame(el), abs(now.midX - e.center.x) <= 6, abs(now.midY - e.center.y) <= 6 else {
+            throw InputError("Element moved or disappeared. Observe again.")
+        }
+    }
+
+    /// Fallback: a normal coordinate click at the element's center (all click guards apply).
+    private func clickElement(_ e: AXElement, frame: Frame, batch: inout BatchResult) async throws -> String? {
+        guard let g = frame.grid(e.center) else { throw InputError("Element #\(e.id) is outside the screenshot.") }
+        return try await execute(.click(x: Double(g.x), y: Double(g.y), button: .left, count: 1), frame: frame, batch: &batch)
     }
 
     private func checkUnreviewedClick(_ point: CGPoint) throws {
@@ -482,6 +518,38 @@ public enum InkEvent: Sendable {
             try await dispatchType(text); return nil
         case .press(let keys, let count):
             try await dispatchPress(keys, count, nil); return nil
+        case .pressElement(let n):
+            let e = try resolveElement(n, frame: frame)
+            guard e.enabled else { throw InputError("Element #\(n) is disabled.") }
+            if ActionRisk.riskyElement(kind: e.kind, labels: e.labels, buttonLike: e.isButtonLike) {
+                throw InputError("Element #\(n) \(Self.controlLabel(e.label)) may be irreversible or is unlabeled. Use confirm 15000 \(Self.gridText(e, frame)) TEXT, then click \(Self.gridText(e, frame)) as the last action of the batch.")
+            }
+            try verifyElementPosition(e)
+            if let el = e.element, axPress(el) { return "pressed #\(n)" }
+            return try await clickElement(e, frame: frame, batch: &batch)
+        case .focusElement(let n):
+            let e = try resolveElement(n, frame: frame)
+            guard e.enabled else { throw InputError("Element #\(n) is disabled.") }
+            try verifyElementPosition(e)
+            if let el = e.element, axFocus(el) { return "focused #\(n)" }
+            return try await clickElement(e, frame: frame, batch: &batch)
+        case .typeElement(let n, let text):
+            let e = try resolveElement(n, frame: frame)
+            guard e.isTextInput, !e.secure else { throw InputError("Element #\(n) is not a text field I may type into (passwords are never typed).") }
+            guard e.enabled else { throw InputError("Element #\(n) is disabled.") }
+            guard !text.contains(where: { $0.isNewline }) else { throw InputError("Type one line at a time.") }
+            try verifyElementPosition(e)
+            if let el = e.element, let pid = frame.frontPID, !axPrefersKeystrokes(pid), axFocus(el), axSetValue(el, text) {
+                return "set text of #\(n)"
+            }
+            _ = try await clickElement(e, frame: frame, batch: &batch)
+            try await dispatchPress(["cmd", "a"], 1, nil)
+            try await dispatchType(text)
+            return "typed into #\(n)"
+        case .scrollElement(let n, let direction, let notches):
+            let e = try resolveElement(n, frame: frame)
+            guard let g = frame.grid(e.center) else { throw InputError("Element #\(n) is outside the screenshot.") }
+            return try await execute(.scroll(x: Double(g.x), y: Double(g.y), direction: direction, notches: notches), frame: frame, batch: &batch)
         case .hold(let what):
             if Command.Button(rawValue: what) != nil {
                 let point = input.pointer
