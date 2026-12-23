@@ -54,6 +54,8 @@ public final class GeminiLive: LiveTransport, @unchecked Sendable {
                            "properties": ["observationID": ["type": "STRING", "description": "Copy the observationID from the latest screenshot message."],
                                           "commands": ["type": "STRING", "description": "Command lines separated by newlines. Use press-el/type-el/focus-el/scroll-el with an element id from the latest element list, or coordinates."]]],
         ]
+        let configuredTokens = UserDefaults.standard.integer(forKey: "contextTokens")
+        let triggerTokens = configuredTokens > 1 ? configuredTokens : 12_000
         setup = ["setup": [
             "model": model.hasPrefix("models/") ? model : "models/" + model,
             "generationConfig": Self.generationConfig(),
@@ -65,8 +67,8 @@ public final class GeminiLive: LiveTransport, @unchecked Sendable {
                 "silenceDurationMs": UserDefaults.standard.object(forKey: "silenceMs") as? Int ?? 350,
                 "prefixPaddingMs": 120,
                 "endOfSpeechSensitivity": "END_SENSITIVITY_HIGH"]],
-            // Images and audio fill the context fast; slide the window instead of ending the session.
-            "contextWindowCompression": ["slidingWindow": [String: Any]()],
+            // Use the service's default target of half the trigger threshold.
+            "contextWindowCompression": ["triggerTokens": String(triggerTokens), "slidingWindow": [String: Any]()],
             "tools": [["functionDeclarations": [tool]]],
         ]]
         (events, continuation) = AsyncStream.makeStream(of: Event.self)

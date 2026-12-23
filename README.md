@@ -133,6 +133,7 @@ In takeover mode, **Pin Session Panel** keeps status and captions at the top of 
 | `defaults write io.opendive.agent model NAME` | `gemini-4-live` | Live model |
 | `… settle -float S` | `1.0` | Max wait for the screen to settle after actions |
 | `… silenceMs -int MS` | `350` | Silence that ends your spoken turn |
+| `… contextTokens -int N` | `12000` | Trim the model's context past N tokens to keep each step fast |
 | `… mediaResolution LOW\|MEDIUM\|HIGH` | `HIGH` | Screenshot detail sent to the model |
 | `… logLevel off\|metrics\|debug` | `metrics` | What task logs keep |
 | `… voiceReplies -bool YES` | off | Also speak replies aloud (the mic is muted while it talks) |
