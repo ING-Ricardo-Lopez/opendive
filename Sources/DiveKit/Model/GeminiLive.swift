@@ -106,10 +106,26 @@ public final class GeminiLive: LiveTransport, @unchecked Sendable {
     /// that way is effectively invisible ("I cannot view the screenshot", or invented numbers),
     /// while the same JPEG as clientContent inlineData is read exactly.
     public func sendFrame(_ jpeg: Data, text: String? = nil, turnComplete: Bool = false) {
-        var parts: [[String: Any]] = [["inlineData": ["mimeType": "image/jpeg", "data": jpeg.base64EncodedString()]]]
-        if let text { parts.append(["text": text]) }
-        send(["clientContent": ["turns": [["role": "user", "parts": parts]], "turnComplete": turnComplete]])
+        do { sendPacket(try Self.framePacket(jpeg, text: text, turnComplete: turnComplete)) }
+        catch { close("Screenshot encoding failed.") }
     }
+
+    // Standard unwrapped base64 contains no quotes, backslashes or control bytes.
+    // Append it directly instead of escaping and copying the largest field as JSON.
+    package static func framePacket(_ jpeg: Data, text: String?, turnComplete: Bool) throws -> Data {
+        guard !jpeg.isEmpty else { throw InputError("Screenshot encoding failed.") }
+        var packet = Data(#"{"clientContent":{"turns":[{"role":"user","parts":[{"inlineData":{"mimeType":"image/jpeg","data":""#.utf8)
+        packet.reserveCapacity(256 + 4 * ((jpeg.count + 2) / 3) + (text?.utf8.count ?? 0))
+        packet.append(jpeg.base64EncodedData())
+        packet.append(contentsOf: #""}}"#.utf8)
+        if let text {
+            packet.append(0x2C)
+            packet.append(try JSONSerialization.data(withJSONObject: ["text": text], options: .withoutEscapingSlashes))
+        }
+        packet.append(contentsOf: #"]}],"turnComplete":\#(turnComplete)}}"#.utf8)
+        return packet
+    }
+
     /// Microphone audio: 16-bit mono PCM at 16 kHz.
     public func sendAudio(_ pcm: Data) {
         // At 16 kHz mono Int16, 64 KB is two seconds of unsent microphone data.
@@ -135,13 +151,25 @@ public final class GeminiLive: LiveTransport, @unchecked Sendable {
             send(["toolResponse": ["functionResponses": [["id": id, "name": "computer", "response": ["output": output]]]]])
             return
         }
+        // Prepare the follow-up before promising a screenshot in a SILENT response.
+        guard let packet = try? Self.framePacket(frame, text: output, turnComplete: true) else {
+            close("Screenshot encoding failed.")
+            return
+        }
         send(["toolResponse": ["functionResponses": [["id": id, "name": "computer",
               "response": ["output": "Commands ran. The results and a new screenshot follow."], "scheduling": "SILENT"]]]])
-        sendFrame(frame, text: output, turnComplete: true)
+        sendPacket(packet)
     }
 
     private func send(_ object: [String: Any], audioBytes: Int = 0) {
-        guard let data = try? JSONSerialization.data(withJSONObject: object) else { return }
+        guard let data = try? JSONSerialization.data(withJSONObject: object, options: .withoutEscapingSlashes) else {
+            close("Message encoding failed.")
+            return
+        }
+        sendPacket(data, audioBytes: audioBytes)
+    }
+
+    private func sendPacket(_ data: Data, audioBytes: Int = 0) {
         socket.send(.data(data)) { [weak self] error in
             if let self, audioBytes > 0 { self.lock.withLock { self.pendingAudio -= audioBytes } }
             if let error { self?.close("send failed: \(error.localizedDescription)") }

@@ -4,6 +4,8 @@
 
 # OpenDive
 
+[Beta 版本](https://github.com/zicojiao/opendive/releases) · [Installation](docs/installation.md) · [Privacy](docs/privacy.md)
+
 **语音优先的 AI 助手：看得见你的 Mac 屏幕，并替你操作它。**
 
 对它说话或输入任务。它会看屏幕、移动鼠标、点击和打字，就像一个人在用电脑；
@@ -14,6 +16,8 @@
 [English](./README.md) · **简体中文**
 
 </div>
+
+通过 OpenDive → Gemini API Key… 将密钥保存到 macOS 钥匙串。环境变量优先，其次为钥匙串和本地配置文件。
 
 ---
 

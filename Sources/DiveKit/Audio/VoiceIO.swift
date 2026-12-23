@@ -160,7 +160,7 @@ public final class VoiceIO: @unchecked Sendable {
         let playing = !echoCancellationActive && (scheduled > 0 || now < quietUntil)
         // A sustained, louder voice opens the fallback gate and ducks the local reply.
         let duck = overPlayback.observe(samples: audio, gated: muted || !playing, threshold: 900)
-        if duck { duckedUntil = now.addingTimeInterval(3) }
+        if duck || (playing && now < duckedUntil && onset.active) { duckedUntil = now.addingTimeInterval(3) }
         let echo = playing && now >= duckedUntil
         let began = onset.observe(samples: audio, gated: muted || echo)
         pending.append(muted || echo ? Data(count: chunk.count) : chunk)
@@ -175,17 +175,20 @@ public final class VoiceIO: @unchecked Sendable {
                 self.lock.unlock()
                 guard active else { return }
                 self.player.volume = 0
-                DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
-                    guard let self, self.running, !self.echoCancellationActive else { return }
-                    self.lock.lock()
-                    let restore = Date() >= self.duckedUntil
-                    self.lock.unlock()
-                    if restore { self.player.volume = 0.25 }
-                }
+                self.restoreAfterSpeech()
             }
         }
         if began { onSpeechStart?() }
         if let ready { onMicrophone?(ready) }
+    }
+
+    private func restoreAfterSpeech() {
+        guard running, !echoCancellationActive else { return }
+        lock.lock()
+        let delay = duckedUntil.timeIntervalSinceNow
+        lock.unlock()
+        if delay <= 0 { player.volume = 0.25 }
+        else { DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in self?.restoreAfterSpeech() } }
     }
 
     /// Plays model audio (24 kHz mono PCM16).
@@ -214,11 +217,12 @@ public final class VoiceIO: @unchecked Sendable {
     /// The user talked over the model: drop what is queued.
     public func flush() {
         guard running else { return }
+        let wasPlaying = speaking
         player.stop()
         lock.lock()
         playbackGeneration &+= 1
         scheduled = 0
-        quietUntil = Date() < duckedUntil ? .distantPast : Date().addingTimeInterval(0.4)
+        quietUntil = wasPlaying && Date() >= duckedUntil ? Date().addingTimeInterval(0.4) : .distantPast
         duckedUntil = .distantPast
         lock.unlock()
         if !echoCancellationActive { player.volume = 0.25 }
@@ -231,7 +235,7 @@ public final class VoiceIO: @unchecked Sendable {
 struct SpeechOnset {
     private var loud = 0
     private var quiet = 0
-    private var active = false
+    private(set) var active = false
     mutating func observe(samples: UnsafeBufferPointer<Int16>, gated: Bool, threshold: Double = 220) -> Bool {
         let power = gated ? 0 : samples.reduce(0.0) { $0 + Double($1) * Double($1) }
         guard power > Double(samples.count) * threshold * threshold else {

@@ -39,6 +39,7 @@ if [ ! -f build/OpenDive.icns ] || [ Resources/OpenDiveIcon.png -nt build/OpenDi
   done
   iconutil --convert icns --output build/OpenDive.icns build/icon.iconset
 fi
+cp LICENSE THIRD_PARTY_NOTICES.md "$C/Resources/"
 cp build/OpenDive.icns "$C/Resources/OpenDive.icns"
 cat > "$C/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -49,7 +50,7 @@ cat > "$C/Info.plist" <<PLIST
   <key>CFBundleName</key><string>OpenDive</string>
   <key>CFBundleIconFile</key><string>OpenDive.icns</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.1.0 ($GIT_REV)</string>
+  <key>CFBundleShortVersionString</key><string>${OPENDIVE_VERSION:-0.1.0}</string>
   <key>CFBundleVersion</key><string>$(date +%Y%m%d%H%M)</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSHighResolutionCapable</key><true/>

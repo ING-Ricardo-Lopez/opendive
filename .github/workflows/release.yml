@@ -1,0 +1,29 @@
+name: Beta
+on:
+  push:
+    tags: ['v*-beta.*']
+permissions:
+  contents: write
+jobs:
+  draft:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: swift test -c release
+      - run: scripts/release.sh "$GITHUB_REF_NAME"
+      - name: Create prerelease draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKAGE: ${{ github.event.repository.private || vars.BETA_UNNOTARIZED == 'true' }}
+        run: |
+          assets=()
+          if [[ "$PACKAGE" == true ]]; then
+            assets=(build/release/*)
+            echo 'Developer preview. The attached packages are ad-hoc signed and have not been notarized by Apple. macOS can block launch. Building from source is recommended.' > build/notes
+          else
+            echo 'Source beta. Build locally with Xcode 16 or later.' > build/notes
+          fi
+          cat docs/beta.md >> build/notes
+          gh release create "$GITHUB_REF_NAME" --verify-tag --draft --prerelease --title "OpenDive $GITHUB_REF_NAME" --notes-file build/notes "${assets[@]}"

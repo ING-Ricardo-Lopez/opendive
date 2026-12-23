@@ -6,7 +6,17 @@ import UniformTypeIdentifiers
 /// One screenshot plus the mapping from the model's 0–1000 grid to Quartz points.
 public struct Frame: Sendable {
     public let observationID = String(UUID().uuidString.prefix(8))
-    public let jpeg: Data
+    /// JPEG for the model, encoded on first use. Settle samples that are only compared
+    /// and never sent skip encoding entirely.
+    public var jpeg: Data { store.jpeg }
+    /// Warm the shared cache without blocking input or voice callbacks.
+    package func prepareJPEG() async {
+        await Task.detached(priority: .userInitiated) { _ = self.jpeg }.value
+    }
+
+    /// The captured pixels, when this frame came from a capture (not decoded from JPEG).
+    var image: CGImage? { store.image }
+    private let store: FrameStore
     public let pixelSize: CGSize
     /// The captured display in Quartz global points (top-left origin).
     public let bounds: CGRect
@@ -18,7 +28,16 @@ public struct Frame: Sendable {
                 capturedAt: TimeInterval = ProcessInfo.processInfo.systemUptime, frontPID: pid_t? = nil) {
         self.capturedAt = capturedAt
         self.frontPID = frontPID
-        self.jpeg = jpeg; self.pixelSize = pixelSize; self.bounds = bounds; self.displayID = displayID
+        self.store = FrameStore(jpeg: jpeg); self.pixelSize = pixelSize; self.bounds = bounds; self.displayID = displayID
+    }
+
+    /// A frame backed by captured pixels; the JPEG is encoded lazily.
+    public init(image: CGImage, bounds: CGRect, displayID: CGDirectDisplayID,
+                capturedAt: TimeInterval = ProcessInfo.processInfo.systemUptime, frontPID: pid_t? = nil) {
+        self.capturedAt = capturedAt
+        self.frontPID = frontPID
+        self.store = FrameStore(image: image)
+        self.pixelSize = CGSize(width: image.width, height: image.height); self.bounds = bounds; self.displayID = displayID
     }
 
     public func point(_ x: Double, _ y: Double) -> CGPoint {
@@ -30,6 +49,24 @@ public struct Frame: Sendable {
         guard bounds.contains(p) else { return nil }
         return (Int(((p.x - bounds.minX) / bounds.width * 1000).rounded()),
                 Int(((p.y - bounds.minY) / bounds.height * 1000).rounded()))
+    }
+}
+
+/// Holds a frame's pixels and its JPEG, encoding the JPEG at most once.
+private final class FrameStore: @unchecked Sendable {
+    let image: CGImage?
+    private let lock = NSLock()
+    private var encoded: Data?
+
+    init(jpeg: Data) { image = nil; encoded = jpeg }
+    init(image: CGImage) { self.image = image }
+
+    var jpeg: Data {
+        lock.lock(); defer { lock.unlock() }
+        if let encoded { return encoded }
+        let data = image.flatMap { ScreenCapture.encodeJPEG($0) } ?? Data()
+        encoded = data
+        return data
     }
 }
 
@@ -108,9 +145,7 @@ public enum ScreenCapture {
         do { image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config) }
         catch { throw ScreenError.capture(error.localizedDescription) }
         guard bounds == CGDisplayBounds(id), !bounds.isEmpty else { throw ScreenError.noDisplay }
-        guard let jpeg = encodeJPEG(image) else { throw ScreenError.capture("JPEG encoding failed") }
-        return Frame(jpeg: jpeg, pixelSize: CGSize(width: image.width, height: image.height),
-                     bounds: bounds, displayID: id, capturedAt: started, frontPID: front)
+        return Frame(image: image, bounds: bounds, displayID: id, capturedAt: started, frontPID: front)
     }
 
     public static func encodeJPEG(_ image: CGImage, quality: Double = 0.72) -> Data? {
