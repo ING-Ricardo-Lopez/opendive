@@ -417,6 +417,16 @@ public enum InkEvent: Sendable {
         }
     }
 
+    private func elementPoint(_ e: AXElement, frame: Frame) throws -> CGPoint {
+        guard frame.grid(e.center) != nil, let pid = frame.frontPID,
+              ReviewTarget.windowAt(e.center)?.pid == pid else {
+            throw InputError("Element #\(e.id) is outside the visible foreground window. Observe again.")
+        }
+        try refuseOwnWindow(at: e.center)
+        try verifyElementPosition(e)
+        return e.center
+    }
+
     /// Fallback: a normal coordinate click at the element's center (all click guards apply).
     private func clickElement(_ e: AXElement, frame: Frame, batch: inout BatchResult) async throws -> String? {
         guard let g = frame.grid(e.center) else { throw InputError("Element #\(e.id) is outside the screenshot.") }
@@ -524,31 +534,58 @@ public enum InkEvent: Sendable {
             if ActionRisk.riskyElement(kind: e.kind, labels: e.labels, buttonLike: e.isButtonLike) {
                 throw InputError("Element #\(n) \(Self.controlLabel(e.label)) may be irreversible or is unlabeled. Use confirm 15000 \(Self.gridText(e, frame)) TEXT, then click \(Self.gridText(e, frame)) as the last action of the batch.")
             }
-            try verifyElementPosition(e)
-            if let el = e.element, axPress(el) { return "pressed #\(n)" }
-            return try await clickElement(e, frame: frame, batch: &batch)
+            let point = try elementPoint(e, frame: frame)
+            try await checkTarget(point, on: frame)
+            try validate(command, frame: frame)
+            _ = try elementPoint(e, frame: frame)
+            guard let el = e.element, let current = AXActions.currentControl(el), current.enabled,
+                  current.kind == e.kind else { throw InputError("Element changed. Observe again.") }
+            guard !ActionRisk.riskyElement(kind: current.kind, labels: current.labels, buttonLike: e.isButtonLike) else {
+                throw InputError("Element now requires approval. Observe again.")
+            }
+            try checkUnreviewedClick(point)
+            guard axPress(el) else { throw InputError("Could not verify the element press. Observe the outcome before trying again.") }
+            return "pressed #\(n)"
         case .focusElement(let n):
             let e = try resolveElement(n, frame: frame)
             guard e.enabled else { throw InputError("Element #\(n) is disabled.") }
-            try verifyElementPosition(e)
-            if let el = e.element, axFocus(el) { return "focused #\(n)" }
-            return try await clickElement(e, frame: frame, batch: &batch)
+            _ = try elementPoint(e, frame: frame)
+            guard let el = e.element, axFocus(el) else {
+                throw InputError("Could not verify element focus. Observe again.")
+            }
+            return "focused #\(n)"
         case .typeElement(let n, let text):
             let e = try resolveElement(n, frame: frame)
             guard e.isTextInput, !e.secure else { throw InputError("Element #\(n) is not a text field I may type into (passwords are never typed).") }
             guard e.enabled else { throw InputError("Element #\(n) is disabled.") }
             guard !text.contains(where: { $0.isNewline }) else { throw InputError("Type one line at a time.") }
-            try verifyElementPosition(e)
-            if let el = e.element, let pid = frame.frontPID, !axPrefersKeystrokes(pid), axFocus(el), axSetValue(el, text) {
+            guard let el = e.element, let pid = frame.frontPID else { throw InputError("Missing text field. Observe again.") }
+            func verifyField() throws {
+                try validate(command, frame: frame)
+                _ = try elementPoint(e, frame: frame)
+                guard let current = AXActions.currentControl(el), current.kind == e.kind,
+                      current.enabled, ActionRisk.focus(pid) == el else {
+                    throw InputError("Could not verify focus on the requested text field. Observe again.")
+                }
+            }
+            _ = try elementPoint(e, frame: frame)
+            if !axPrefersKeystrokes(pid), axFocus(el) {
+                try verifyField()
+                guard axSetValue(el, text) else {
+                    throw InputError("Could not verify the text replacement. Inspect the field before trying again.")
+                }
                 return "set text of #\(n)"
             }
             _ = try await clickElement(e, frame: frame, batch: &batch)
+            try verifyField()
             try await dispatchPress(["cmd", "a"], 1, nil)
+            try verifyField()
             try await dispatchType(text)
             return "typed into #\(n)"
         case .scrollElement(let n, let direction, let notches):
             let e = try resolveElement(n, frame: frame)
-            guard let g = frame.grid(e.center) else { throw InputError("Element #\(n) is outside the screenshot.") }
+            let point = try elementPoint(e, frame: frame)
+            guard let g = frame.grid(point) else { throw InputError("Element #\(n) is outside the screenshot.") }
             return try await execute(.scroll(x: Double(g.x), y: Double(g.y), direction: direction, notches: notches), frame: frame, batch: &batch)
         case .hold(let what):
             if Command.Button(rawValue: what) != nil {

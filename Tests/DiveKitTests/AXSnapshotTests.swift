@@ -41,10 +41,10 @@ final class AXSnapshotTests: XCTestCase {
         let s = build([raw("AXRow") { $0.canPress = false }, raw("AXRow") { $0.canPress = true }, raw("AXCell", "Inbox")])
         XCTAssertEqual(s.elements.count, 2)
     }
-    func testSecureFieldValueIsNeverListed() {
+    func testInputFieldValuesAreNeverListed() {
         let s = build([raw("AXTextField", "Password", y: 5) { $0.subrole = "AXSecureTextField"; $0.value = "hunter2" }, raw("AXTextField", "Name", y: 50) { $0.value = "Ann" }])
         XCTAssertFalse(s.text.contains("hunter2"))
-        XCTAssertTrue(s.text.contains("value=\"Ann\""))
+        XCTAssertFalse(s.text.contains("Ann"))
     }
     func testStaticTextDuplicatingControlIsDropped() {
         let s = build([raw("AXButton", "Save", y: 10), raw("AXStaticText", y: 40) { $0.value = "Save" }, raw("AXStaticText", y: 80) { $0.value = "Total: 4" }])

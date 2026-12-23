@@ -134,8 +134,8 @@ public enum AXFormat {
             let text = [value, title, desc].first { !$0.isEmpty } ?? ""
             guard !text.isEmpty else { return nil }
             label = text
-        case "textfield", "textarea", "searchfield", "combobox", "slider", "checkbox", "switch", "radio", "popup", "tab":
-            if !secure, !value.isEmpty, value != label { shownValue = value }
+        case "slider", "checkbox", "switch", "radio", "popup", "tab":
+            if !value.isEmpty, value != label { shownValue = value }
         case "row", "cell":
             if label.isEmpty { label = value }
             guard raw.canPress || !label.isEmpty else { return nil }
@@ -310,7 +310,7 @@ public enum AXSnapshotter {
     }
 
     private static let attributes: [String] = [
-        kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute,
+        kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute,
         kAXPlaceholderValueAttribute, kAXPositionAttribute, kAXSizeAttribute, kAXEnabledAttribute, kAXFocusedAttribute,
         "AXHidden", kAXChildrenAttribute, "AXSelected",
     ]
@@ -323,7 +323,7 @@ public enum AXSnapshotter {
         return value
     }
 
-    private static func read(_ element: AXUIElement, deadline: TimeInterval) -> Node? {
+    private static func read(_ element: AXUIElement, visible: CGRect, deadline: TimeInterval) -> Node? {
         guard ProcessInfo.processInfo.systemUptime < deadline else { return nil }
         AXUIElementSetMessagingTimeout(element, 0.08)
         var values: CFArray?
@@ -333,19 +333,26 @@ public enum AXSnapshotter {
         guard let role = v[0] as? String else { return nil }
         func string(_ i: Int) -> String? {
             if let s = v[i] as? String { return s }
-            if let n = v[i] as? NSNumber, i == 4 { return n.stringValue }   // numeric AXValue (sliders, checkboxes)
             return nil
         }
         var frame: CGRect?
-        if let p = v[6], let s = v[7], CFGetTypeID(p) == AXValueGetTypeID(), CFGetTypeID(s) == AXValueGetTypeID() {
+        if let p = v[5], let s = v[6], CFGetTypeID(p) == AXValueGetTypeID(), CFGetTypeID(s) == AXValueGetTypeID() {
             var origin = CGPoint.zero, size = CGSize.zero
             if AXValueGetValue(p as! AXValue, .cgPoint, &origin), AXValueGetValue(s as! AXValue, .cgSize, &size) {
                 frame = CGRect(origin: origin, size: size)
             }
         }
-        var raw = AXRaw(role: role, subrole: string(1), title: string(2), desc: string(3), value: string(4),
-                        placeholder: string(5), frame: frame, enabled: (v[8] as? Bool) ?? true,
-                        focused: (v[9] as? Bool) ?? false, hidden: (v[10] as? Bool) ?? false, element: element)
+        let hidden = (v[9] as? Bool) ?? false
+        var value: CFTypeRef?
+        if !hidden, let frame, visible.contains(frame),
+           ["AXStaticText", "AXSlider", "AXCheckBox", "AXRadioButton"].contains(role),
+           ProcessInfo.processInfo.systemUptime < deadline {
+            AXUIElementCopyAttributeValue(element, kAXValueAttribute as CFString, &value)
+        }
+        var raw = AXRaw(role: role, subrole: string(1), title: string(2), desc: string(3),
+                        value: (value as? String) ?? (value as? NSNumber)?.stringValue,
+                        placeholder: string(4), frame: frame, enabled: (v[7] as? Bool) ?? true,
+                        focused: (v[8] as? Bool) ?? false, hidden: hidden, element: element)
         if ["AXRow", "AXCell", "AXStaticText", "AXImage", "AXGroup"].contains(role) {
             var names: CFArray?
             if AXUIElementCopyActionNames(element, &names) == .success { raw.canPress = (names as? [String])?.contains(kAXPressAction) ?? false }
@@ -353,8 +360,8 @@ public enum AXSnapshotter {
             raw.canPress = ["AXButton", "AXCheckBox", "AXRadioButton", "AXPopUpButton", "AXMenuButton", "AXMenuItem",
                             "AXMenuBarItem", "AXLink", "AXDisclosureTriangle", "AXTab"].contains(role)
         }
-        let children = (v[11] as? [AXUIElement]) ?? []
-        return Node(element: element, raw: raw, children: Array(children.prefix(250)), selected: (v[12] as? Bool) ?? false,
+        let children = (v[10] as? [AXUIElement]) ?? []
+        return Node(element: element, raw: raw, children: Array(children.prefix(250)), selected: (v[11] as? Bool) ?? false,
                     isMenuBar: role == "AXMenuBar")
     }
 
@@ -383,7 +390,7 @@ public enum AXSnapshotter {
         func node(_ e: AXUIElement) -> Node? {
             let key = Int(CFHash(e))
             if let n = nodes[key] { return n }
-            let n = read(e, deadline: deadline)
+            let n = read(e, visible: visible, deadline: deadline)
             if let n { nodes[key] = n }
             return n
         }
@@ -407,6 +414,17 @@ public enum AXSnapshotter {
 // MARK: - Element actions
 
 public enum AXActions {
+    static func currentControl(_ element: AXUIElement) -> (kind: String, labels: [String], enabled: Bool)? {
+        AXUIElementSetMessagingTimeout(element, 0.08)
+        let attributes = [kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXEnabledAttribute]
+        var values: CFArray?
+        guard AXUIElementCopyMultipleAttributeValues(element, attributes as CFArray, [], &values) == .success,
+              let list = values as? [Any], list.count == attributes.count, let role = list[0] as? String,
+              let kind = AXFormat.kind(role: role, subrole: list[1] as? String) else { return nil }
+        let labels = [list[2], list[3]].compactMap { $0 as? String }
+        return (kind, labels, (list[4] as? Bool) ?? true)
+    }
+
     public static func press(_ element: AXUIElement) -> Bool {
         AXUIElementSetMessagingTimeout(element, 0.3)
         return AXUIElementPerformAction(element, kAXPressAction as CFString) == .success
