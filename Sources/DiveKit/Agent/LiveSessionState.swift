@@ -37,9 +37,6 @@ import Foundation
         batch?.cancel()
     }
 
-    /// The model already holds an up-to-date picture: accept new calls without a new frame.
-    func confirmObservation() { needsObservation = false }
-
     func observed() {
         ticket.observation += 1
         needsObservation = false

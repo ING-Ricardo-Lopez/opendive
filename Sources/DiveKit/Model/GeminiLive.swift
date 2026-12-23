@@ -54,6 +54,8 @@ public final class GeminiLive: LiveTransport, @unchecked Sendable {
                            "properties": ["observationID": ["type": "STRING", "description": "Copy the observationID from the latest screenshot message."],
                                           "commands": ["type": "STRING", "description": "Command lines separated by newlines."]]],
         ]
+        let configuredTokens = UserDefaults.standard.integer(forKey: "contextTokens")
+        let triggerTokens = configuredTokens > 1 ? configuredTokens : 12_000
         setup = ["setup": [
             "model": model.hasPrefix("models/") ? model : "models/" + model,
             "generationConfig": Self.generationConfig(),
@@ -65,12 +67,8 @@ public final class GeminiLive: LiveTransport, @unchecked Sendable {
                 "silenceDurationMs": UserDefaults.standard.object(forKey: "silenceMs") as? Int ?? 350,
                 "prefixPaddingMs": 120,
                 "endOfSpeechSensitivity": "END_SENSITIVITY_HIGH"]],
-            // Images and audio fill the context fast, and every step re-reads all of it:
-            // measured 0.8 s at 3k tokens vs 1.8 s at 17k (~1.1k tokens per screenshot).
-            // Trim early to keep steps fast (defaults write io.opendive.agent contextTokens -int N).
-            "contextWindowCompression": [
-                "triggerTokens": UserDefaults.standard.object(forKey: "contextTokens") as? Int ?? 12_000,
-                "slidingWindow": ["targetTokens": (UserDefaults.standard.object(forKey: "contextTokens") as? Int ?? 12_000) / 2]],
+            // Use the service's default target of half the trigger threshold.
+            "contextWindowCompression": ["triggerTokens": String(triggerTokens), "slidingWindow": [String: Any]()],
             "tools": [["functionDeclarations": [tool]]],
         ]]
         (events, continuation) = AsyncStream.makeStream(of: Event.self)
